@@ -91,6 +91,8 @@ and this project adheres to
   - [#5458](https://github.com/bpftrace/bpftrace/pull/5458)
 - Error locations for casts and for expressions with a parenthesized leading operand.
   - [#5459](https://github.com/bpftrace/bpftrace/pull/5459)
+- Preserve comparison grouping when formatting expressions.
+  - [#5506](https://github.com/bpftrace/bpftrace/pull/5506)
 - Print identical warnings and errors once, not once per attach point, in a probe with several attach points.
   - [#5464](https://github.com/bpftrace/bpftrace/pull/5464)
 - Fix ternaries returning pointers, `username`, or `ksym` values, which produced a stack address instead of the selected value.
@@ -99,6 +101,10 @@ and this project adheres to
   - [#5528](https://github.com/bpftrace/bpftrace/pull/5528)
 - Allow comparison and logical expressions as conditions in `if`, `while`, and `unroll` statements without requiring parentheses.
   - [#5538](https://github.com/bpftrace/bpftrace/pull/5538)
+- Keep assignments from comparisons valid when formatting.
+  - [#5507](https://github.com/bpftrace/bpftrace/pull/5507)
+- Fix block comments that closed with a strip of stars (e.g., `****/`), which caused the rest of the file to be treated as a single comment.
+  - [#5535](https://github.com/bpftrace/bpftrace/pull/5535)
 #### Security
 #### Docs
 #### Tools
@@ -114,6 +120,8 @@ and this project adheres to
   - [#5468](https://github.com/bpftrace/bpftrace/pull/5468)
 - Trace fstatat calls in `statsnoop.bt`.
   - [#5494](https://github.com/bpftrace/bpftrace/pull/5494)
+- Only report a dcache miss in `dcsnoop.bt` when the lookup returns no entry.
+  - [#5515](https://github.com/bpftrace/bpftrace/pull/5515)
 - gethostlatency.bt: gethostbyaddr: Add IPv6 support, fix IP address printing
   - [#5414](https://github.com/bpftrace/bpftrace/pull/5414)
 - Fix destination port reporting on big endian hosts in the TCP tools.

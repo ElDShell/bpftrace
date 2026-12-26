@@ -129,7 +129,7 @@ Program *Parser::parse_program()
     break;
   }
 
-  // Main loop: probes, macros, functions, and map declarations.
+  // Main loop: probes, macros, and map declarations.
   while (!at_end() && !has_errors()) {
     consume_layout();
     if (at_end()) {
@@ -140,7 +140,7 @@ Program *Parser::parse_program()
     if (peek() == '#' && peek(1) != '!') {
       auto current_pos = get_current_line_col();
       c_stmts.push_back(parse_c_preprocessor());
-      error("C definitions must appear before probes and functions",
+      error("C definitions must appear before probes and macros",
             current_pos.line,
             current_pos.col,
             line_,
@@ -149,7 +149,7 @@ Program *Parser::parse_program()
       if (looks_like_c_definition()) {
         auto current_pos = get_current_line_col();
         c_stmts.push_back(parse_c_definition());
-        error("C definitions must appear before probes and functions",
+        error("C definitions must appear before probes and macros",
               current_pos.line,
               current_pos.col,
               line_,
@@ -162,11 +162,11 @@ Program *Parser::parse_program()
         }
       }
     } else if (kw == "config") {
-      skip_config_block("config must appear before probes and functions");
+      skip_config_block("config must appear before probes and macros");
     } else if (kw == "import") {
       auto current_pos = get_current_line_col();
       match("import");
-      error("root imports must appear before probes and functions",
+      error("root imports must appear before probes and macros",
             current_pos.line,
             current_pos.col,
             line_,
@@ -179,11 +179,6 @@ Program *Parser::parse_program()
       auto *macro = parse_macro();
       if (macro) {
         root_stmts.emplace_back(macro);
-      }
-    } else if (kw == "fn") {
-      auto *subprog = parse_subprog();
-      if (subprog) {
-        root_stmts.emplace_back(subprog);
       }
     } else if (kw == "let") {
       // At root level, `let @...` is a map declaration.
@@ -554,74 +549,6 @@ Expression Parser::parse_macro_arg()
   auto loc = make_loc(begin_line, begin_col, line_, col_);
   auto *id = ctx_.make_node<Identifier>(loc, std::move(*ident));
   return { id };
-}
-
-Subprog *Parser::parse_subprog()
-{
-  PARSE_TRACE("parse_subprog");
-  auto [begin_line, begin_col] = get_current_line_col();
-  if (!expect("fn")) {
-    return nullptr;
-  }
-
-  auto name = consume_identifier("expected function name");
-  if (!name) {
-    return nullptr;
-  }
-  auto name_loc = make_loc(begin_line, begin_col, line_, col_);
-
-  if (!expect('(')) {
-    return nullptr;
-  }
-
-  SubprogArgList args;
-  consume_layout();
-  if (peek() != ')') {
-    // Parse first arg: $var : type
-    while (true) {
-      consume_layout();
-      auto [arg_line, arg_col] = get_current_line_col();
-      if (peek() != '$') {
-        error("expected variable in function argument");
-        break;
-      }
-      auto var_name = consume_variable();
-      auto var_loc = make_loc(arg_line, arg_col, line_, col_);
-      auto *var = ctx_.make_node<Variable>(var_loc, var_name);
-      if (!expect(':')) {
-        break;
-      }
-      auto *type = parse_type_annotation(true);
-      if (!type) {
-        break;
-      }
-      auto arg_loc = make_loc(arg_line, arg_col, line_, col_);
-      args.push_back(ctx_.make_node<SubprogArg>(arg_loc, var, type));
-      if (!match(',')) {
-        break;
-      }
-    }
-  }
-
-  if (!expect(')')) {
-    return nullptr;
-  }
-  if (!expect(':')) {
-    return nullptr;
-  }
-
-  auto *return_type = parse_type_annotation(true);
-  if (!return_type) {
-    return nullptr;
-  }
-
-  auto *block = parse_block(false);
-  if (!block) {
-    return nullptr;
-  }
-
-  return ctx_.make_node<Subprog>(
-      name_loc, std::move(*name), return_type, std::move(args), block);
 }
 
 MapDeclStatement *Parser::parse_map_decl_stmt()
@@ -2806,10 +2733,29 @@ void Parser::consume_line_comment()
   ctx_.add_comment(make_loc(begin_line, begin_col, line_, col_));
 }
 
+size_t Parser::count_stars() const
+{
+  size_t i = 0;
+  while (peek(i) == '*') {
+    i++;
+  }
+  return i;
+}
+
+size_t Parser::block_comment_end_len() const
+{
+  size_t stars = count_stars();
+  return stars > 0 && peek(stars) == '/' ? stars + 1 : 0;
+}
+
 void Parser::consume_block_comment()
 {
   // Skip the opening "/*"
   advance(2);
+  size_t stars = count_stars();
+  if (stars > 0 && peek(stars) != '/') {
+    advance(stars);
+  }
   // Skip an optional space after "/*" (e.g. "/* comment" -> "comment")
   if (!at_end() && peek() == ' ') {
     advance();
@@ -2819,11 +2765,19 @@ void Parser::consume_block_comment()
     // Record the content of each line within the block comment
     int begin_line = line_;
     int begin_col = col_;
+    size_t block_end_len = 0;
     while (!at_end()) {
       char next = peek();
-      if (next == '\n' || (next == '*' && peek(1) == '/'))
+      if (next == '\n')
         break;
-      advance();
+
+      block_end_len = block_comment_end_len();
+      if (block_end_len > 0) {
+        break;
+      }
+
+      stars = count_stars();
+      advance(stars > 0 ? stars : 1);
     }
 
     // Store this line's comment text if it was non-empty
@@ -2831,9 +2785,9 @@ void Parser::consume_block_comment()
       ctx_.add_comment(make_loc(begin_line, begin_col, line_, col_));
     }
 
-    // Check for closing "*/"
-    if (!at_end() && peek() == '*' && peek(1) == '/') {
-      advance(2);
+    // Check for closing "*/" or "*****/"
+    if (block_end_len > 0) {
+      advance(block_end_len);
       break;
     }
 
@@ -2852,26 +2806,26 @@ void Parser::consume_block_comment()
       advance();
     }
 
-    // Re-check for closing "*/" after whitespace (e.g. "  */")
-    if (peek() == '*' && peek(1) == '/') {
-      continue;
+    // Re-check for closing "*/" after whitespace (e.g. "  */" or " ****/")
+    block_end_len = block_comment_end_len();
+    if (block_end_len > 0) {
+      advance(block_end_len);
+      break;
     }
 
     // Strip leading stars and one optional space that are common in
     // block comment formatting (e.g. " * comment text")
-    bool stripped_stars = false;
-    while (!at_end() && peek() == '*') {
-      stripped_stars = true;
-      advance();
-    }
-    if (stripped_stars && !at_end() && peek() == ' ') {
+    stars = count_stars();
+    advance(stars);
+    if (stars > 0 && peek() == ' ') {
       advance();
     }
 
-    // If this line is blank or ends immediately with "*/", record an
+    // If this line is blank or ends immediately with "*/" or "****/", record an
     // empty comment to preserve blank lines within the block comment
     char next = peek();
-    if (next == '\n' || (next == '*' && peek(1) == '/')) {
+    block_end_len = block_comment_end_len();
+    if (next == '\n' || block_end_len > 0) {
       ctx_.add_comment(make_loc(line_, col_, line_, col_));
     }
   }

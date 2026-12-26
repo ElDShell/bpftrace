@@ -117,6 +117,29 @@ void test_macro_parse_failure(const std::string &input,
   test_macro_parse_failure(bpftrace, input, expected_error);
 }
 
+void test_format(const std::string &input, const std::string &output)
+{
+  BPFtrace bpftrace;
+  ast::ASTContext ast("stdin", input);
+  auto ok = ast::PassManager()
+                .put(ast)
+                .put(bpftrace)
+                .put(get_mock_function_info())
+                .add(CreateParsePass())
+                .add(ast::CreateParseAttachpointsPass())
+                .run();
+  ASSERT_TRUE(bool(ok));
+
+  std::ostringstream out;
+  ast.diagnostics().emit(out);
+  ASSERT_TRUE(ast.diagnostics().ok()) << out.str();
+
+  std::stringstream ss;
+  ast::Printer printer(ast, ss);
+  printer.visit(ast.root);
+  EXPECT_EQ(ss.str(), output);
+}
+
 template <typename MatcherT>
 void test(BPFtrace &bpftrace,
           const std::string &input,
@@ -366,7 +389,6 @@ TEST(Parser, shebang)
 
 TEST(Parser, comments_preserved)
 {
-  BPFtrace bpftrace;
   const std::string input = R"(#!/usr/bin/env bpftrace
 
 // top level comment
@@ -393,24 +415,160 @@ begin
 }
 )";
 
-  ast::ASTContext ast("stdin", input);
-  auto ok = ast::PassManager()
-                .put(ast)
-                .put(bpftrace)
-                .put(get_mock_function_info())
-                .add(CreateParsePass())
-                .add(ast::CreateParseAttachpointsPass())
-                .run();
-  ASSERT_TRUE(bool(ok));
+  test_format(input, output);
+}
 
-  std::ostringstream out;
-  ast.diagnostics().emit(out);
-  ASSERT_TRUE(ast.diagnostics().ok()) << out.str();
+TEST(Parser, block_comments_preserved)
+{
+  const std::string input = R"(#!/usr/bin/env bpftrace
+/************************************
+ * Block comment with multiple stars.
+ ************************************/
+begin
+{
+  /**
+   * inside block comment with lines and stars.
+   * another comment *****/
+  print(1);
+}
+)";
 
-  std::stringstream ss;
-  ast::Printer printer(ast, ss);
-  printer.visit(ast.root);
-  EXPECT_EQ(ss.str(), output);
+  const std::string output = R"(#!/usr/bin/env bpftrace
+// Block comment with multiple stars.
+begin
+{
+  // inside block comment with lines and stars.
+  // another comment
+  print(1);
+}
+)";
+
+  test_format(input, output);
+}
+
+TEST(Parser, block_comments_leading_stars)
+{
+  test_format(
+      R"(/********* comment text
+**** another comment line
+****/
+begin
+{
+  print(1);
+}
+)",
+      R"(// comment text
+// another comment line
+begin
+{
+  print(1);
+}
+)");
+
+  test_format(
+      R"(/*
+* aaa
+*text
+***text
+*** bbb
+****/
+begin
+{
+  print(1);
+}
+)",
+      R"(// aaa
+// text
+// text
+// bbb
+begin
+{
+  print(1);
+}
+)");
+
+  test_format(
+      R"(/*
+* Comment here
+* last line not skipped */
+begin
+{
+  print(1);
+}
+)",
+      R"(// Comment here
+// last line not skipped
+begin
+{
+  print(1);
+}
+)");
+
+  test_format(
+      R"(/*
+* The line below should not be removed
+* */
+begin
+{
+  print(1);
+}
+)",
+      R"(// The line below should not be removed
+//
+begin
+{
+  print(1);
+}
+)");
+}
+
+TEST(Parser, block_comments_stars_in_text)
+{
+  const std::string input = R"(/* *** a *** b ***
+* **** c
+**/
+begin
+{
+  print(1);
+}
+)";
+  const std::string output = R"(// *** a *** b ***
+// **** c
+begin
+{
+  print(1);
+}
+)";
+  test_format(input, output);
+}
+
+TEST(Parser, block_comments_empty)
+{
+  test_format(
+      R"(/****/
+begin
+{
+  print(1);
+}
+)",
+      R"(begin
+{
+  print(1);
+}
+)");
+
+  test_format(
+      R"(/**/
+begin
+{
+  print(1);
+}
+)",
+      R"(begin
+{
+  print(1);
+}
+)");
 }
 
 TEST(Parser, map_assign)
@@ -685,6 +843,23 @@ TEST(Parser, compound_map_assignment_binary_expr)
                Binop(Operator::PLUS,
                      Map("@a"),
                      Binop(Operator::MINUS, Integer(2), Integer(1)))) })));
+}
+
+TEST(Parser, assignment_from_comparison)
+{
+  test(
+      "begin { $a = $a == 0; @a = @a < 1; @m[2] = @m[2] && 3; }",
+      Program().WithProbe(Probe(
+          { "begin" },
+          { AssignVarStatement(Variable("$a"),
+                               Binop(Operator::EQ, Variable("$a"), Integer(0))),
+            AssignScalarMapStatement(
+                Map("@a"), Binop(Operator::LT, Map("@a"), Integer(1))),
+            AssignMapStatement(Map("@m"),
+                               Integer(2),
+                               Binop(Operator::LAND,
+                                     MapAccess(Map("@m"), Integer(2)),
+                                     Integer(3))) })));
 }
 
 TEST(Parser, booleans)
@@ -2963,7 +3138,7 @@ TEST(Parser, config_error)
 {
   test_parse_failure("i:s:1 { exit(); } config = { BPFTRACE_STACK_MODE=perf }",
                      R"(
-stdin:1:19-25: ERROR: syntax: config must appear before probes and functions
+stdin:1:19-25: ERROR: syntax: config must appear before probes and macros
 i:s:1 { exit(); } config = { BPFTRACE_STACK_MODE=perf }
                   ~~~~~~
 )");
@@ -2989,7 +3164,7 @@ config = { @start = nsecs; } i:s:1 { exit(); }
   test_parse_failure("begin { @start = nsecs; } config = { "
                      "BPFTRACE_STACK_MODE=perf } i:s:1 { exit(); }",
                      R"(
-stdin:1:27-33: ERROR: syntax: config must appear before probes and functions
+stdin:1:27-33: ERROR: syntax: config must appear before probes and macros
 begin { @start = nsecs; } config = { BPFTRACE_STACK_MODE=perf } i:s:1 { exit(); }
                           ~~~~~~
 )");
@@ -3025,7 +3200,7 @@ BPFTRACE_STACK_MODE=perf; i:s:1 { exit(); }
 
   test_parse_failure("config = { blah = 5 }\n#include <stdio.h>\nbegin {}",
                      R"(
-stdin:2-3: ERROR: syntax: C definitions must appear before probes and functions
+stdin:2-3: ERROR: syntax: C definitions must appear before probes and macros
 #include <stdio.h>
 begin {}
 )");
@@ -3069,141 +3244,14 @@ TEST(Parser, keywords_as_identifiers)
 
 TEST(Parser, prog_body_items)
 {
-  // This includes probes, subprogs, macros, and map declarations.
+  // This includes probes, macros, and map declarations.
   // Note: macros are not printed in the AST.
-  test("i:s:1 {} macro add_one() {} fn f1(): void {} let @a = hash(5); i:s:1 "
-       "{} fn f2(): void {} macro add_two() {}",
+  test("i:s:1 {} macro add_one() {} let @a = hash(5); i:s:1 {} macro "
+       "add_two() {}",
        Program()
            .WithMapDecls({ MapDeclStatement("@a", "hash", 5) })
-           .WithFunctions(
-               { Subprog("f1",
-                         Typeof(ParsedType(ast::ParsedType::Kind::Identifier,
-                                           "void")),
-                         {},
-                         {}),
-                 Subprog("f2",
-                         Typeof(ParsedType(ast::ParsedType::Kind::Identifier,
-                                           "void")),
-                         {},
-                         {}) })
            .WithProbes({ Probe({ "interval:s:1" }, {}),
                          Probe({ "interval:s:1" }, {}) }));
-}
-
-TEST(Parser, subprog_void_no_args)
-{
-  test("fn f(): void {}",
-       Program().WithFunction(Subprog(
-           "f",
-           Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "void")),
-           {},
-           {})));
-}
-
-TEST(Parser, subprog_ident_return_type)
-{
-  test("fn f(): nonexistent {}",
-       Program().WithFunction(Subprog(
-           "f",
-           Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "nonexistent")),
-           {},
-           {})));
-}
-
-TEST(Parser, subprog_one_arg)
-{
-  test("fn f($a : uint8): void {}",
-       Program().WithFunction(Subprog(
-           "f",
-           Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "void")),
-           { SubprogArg(Variable("$a"),
-                        Typeof(ParsedType(ast::ParsedType::Kind::Identifier,
-                                          "uint8"))) },
-           {})));
-}
-
-TEST(Parser, subprog_two_args)
-{
-  test("fn f($a : uint8, $b : uint8): void {}",
-       Program().WithFunction(Subprog(
-           "f",
-           Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "void")),
-           { SubprogArg(Variable("$a"),
-                        Typeof(ParsedType(ast::ParsedType::Kind::Identifier,
-                                          "uint8"))),
-             SubprogArg(Variable("$b"),
-                        Typeof(ParsedType(ast::ParsedType::Kind::Identifier,
-                                          "uint8"))) },
-           {})));
-}
-
-TEST(Parser, subprog_string_arg)
-{
-  test("fn f($a : string): void {}",
-       Program().WithFunction(Subprog(
-           "f",
-           Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "void")),
-           { SubprogArg(Variable("$a"),
-                        Typeof(ParsedType(ast::ParsedType::Kind::Identifier,
-                                          "string"))) },
-           {})));
-}
-
-TEST(Parser, subprog_struct_arg)
-{
-  test("fn f($a: struct x): void {}",
-       Program().WithFunction(Subprog(
-           "f",
-           Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "void")),
-           { SubprogArg(Variable("$a"),
-                        Typeof(
-                            ParsedType(ast::ParsedType::Kind::Struct, "x"))) },
-           {})));
-}
-
-TEST(Parser, subprog_union_arg)
-{
-  test(
-      "fn f($a : union x): void {}",
-      Program().WithFunction(Subprog(
-          "f",
-          Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "void")),
-          { SubprogArg(Variable("$a"),
-                       Typeof(ParsedType(ast::ParsedType::Kind::Union, "x"))) },
-          {})));
-}
-
-TEST(Parser, subprog_enum_arg)
-{
-  test("fn f($a : enum x): void {}",
-       Program().WithFunction(Subprog(
-           "f",
-           Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "void")),
-           { SubprogArg(Variable("$a"),
-                        Typeof(ParsedType(ast::ParsedType::Kind::Enum, "x"))) },
-           {})));
-}
-
-TEST(Parser, subprog_ident_arg_type)
-{
-  test("fn f($x : nonexistent): void {}",
-       Program().WithFunction(Subprog(
-           "f",
-           Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "void")),
-           { SubprogArg(Variable("$x"),
-                        Typeof(ParsedType(ast::ParsedType::Kind::Identifier,
-                                          "nonexistent"))) },
-           {})));
-}
-
-TEST(Parser, subprog_return)
-{
-  test("fn f(): void { return 1 + 1; }",
-       Program().WithFunction(Subprog(
-           "f",
-           Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "void")),
-           {},
-           { Return(Binop(Operator::PLUS, Integer(1), Integer(1))) })));
 }
 
 TEST(Parser, jump_statements_require_separator)
@@ -3258,41 +3306,6 @@ stdin:1:14-19: ERROR: syntax: expected ';'
 begin { $x++ print(2); }
              ~~~~~
 )");
-}
-
-TEST(Parser, subprog_string)
-{
-  test("fn f(): string {}",
-       Program().WithFunction(Subprog(
-           "f",
-           Typeof(ParsedType(ast::ParsedType::Kind::Identifier, "string")),
-           {},
-           {})));
-}
-
-TEST(Parser, subprog_struct)
-{
-  test("fn f(): struct x {}",
-       Program().WithFunction(
-           Subprog("f",
-                   Typeof(ParsedType(ast::ParsedType::Kind::Struct, "x")),
-                   {},
-                   {})));
-}
-
-TEST(Parser, subprog_union)
-{
-  test(
-      "fn f(): union x {}",
-      Program().WithFunction(Subprog(
-          "f", Typeof(ParsedType(ast::ParsedType::Kind::Union, "x")), {}, {})));
-}
-
-TEST(Parser, subprog_enum)
-{
-  test("fn f(): enum x {}",
-       Program().WithFunction(Subprog(
-           "f", Typeof(ParsedType(ast::ParsedType::Kind::Enum, "x")), {}, {})));
 }
 
 TEST(Parser, for_loop)
@@ -3796,6 +3809,21 @@ begin { import "foo" print(1); }
 
 TEST(Parser, order_of_operations)
 {
+  test("begin { (1 < 2) + 4 }",
+       Program().WithProbe(Probe(
+           { "begin" },
+           { ExprStatement(Binop(Operator::PLUS,
+                                 Binop(Operator::LT, Integer(1), Integer(2)),
+                                 Integer(4))) })));
+
+  test("begin { 1 < (2 == 0) }",
+       Program().WithProbe(
+           Probe({ "begin" },
+                 { ExprStatement(
+                     Binop(Operator::LT,
+                           Integer(1),
+                           Binop(Operator::EQ, Integer(2), Integer(0)))) })));
+
   // Test multiplication has higher precedence than addition.
   test("kprobe:f { @x = 2 + 3 * 4; }",
        Program().WithProbe(

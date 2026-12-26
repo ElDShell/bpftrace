@@ -362,7 +362,8 @@ Buffer Formatter::format_list(std::vector<U>& exprs,
                               const std::string& sep,
                               MetadataIndex& metadata,
                               size_t max_width,
-                              bool bare)
+                              bool bare,
+                              bool bare_comparisons)
 {
   // We need to carefully extract the metadata for all the arguments, and
   // position them correctly. Depending on the width, we will do either
@@ -373,7 +374,7 @@ Buffer Formatter::format_list(std::vector<U>& exprs,
     auto arg = format(exprs[i],
                       metadata,
                       (i < exprs.size() - 1) ? max_width - 1 : max_width,
-                      bare || is_comparison(exprs[i]));
+                      bare || (bare_comparisons && is_comparison(exprs[i])));
     if (i < exprs.size() - 1) {
       arg = arg.text(sep);
     }
@@ -623,10 +624,6 @@ Buffer Formatter::visit(Binop& binop)
 {
   auto ops = opstr(binop);
 
-  // Special case: allow chaining of comparisons. We don't strictly
-  // require the use of nested brackets as long as the comparison
-  // is ambiguious, but we will add brackets if either side involves
-  // other comparison operators.
   std::vector<Expression> chained_entries;
   bool is_logical = binop.op == Operator::LAND || binop.op == Operator::LOR;
   std::function<void(Expression & expr)> expand;
@@ -641,7 +638,8 @@ Buffer Formatter::visit(Binop& binop)
   };
   expand(binop.left);
   expand(binop.right);
-  return format_list(chained_entries, " " + ops + " ", metadata, max_width);
+  return format_list(
+      chained_entries, " " + ops + " ", metadata, max_width, false, is_logical);
 }
 
 Buffer Formatter::visit(Unop& unop)
@@ -885,7 +883,7 @@ Buffer Formatter::visit(AssignScalarMapStatement& assignment)
   // Is this a compound operator?
   Expression* rhs = &assignment.expr;
   auto* binop = assignment.expr.as<Binop>();
-  if (binop && binop->left.is<Map>() &&
+  if (binop && !is_comparison_op(binop->op) && binop->left.is<Map>() &&
       *binop->left.as<Map>() == *assignment.map) {
     ops = opstr(*binop) + "=";
     rhs = &binop->right;
@@ -916,7 +914,7 @@ Buffer Formatter::visit(AssignMapStatement& assignment)
   // Is this a compound operator?
   Expression* rhs = &assignment.expr;
   auto* binop = assignment.expr.as<Binop>();
-  if (binop && binop->left.is<MapAccess>() &&
+  if (binop && !is_comparison_op(binop->op) && binop->left.is<MapAccess>() &&
       *binop->left.as<MapAccess>() == *assignment.map_access) {
     ops = opstr(*binop) + "=";
     rhs = &binop->right;
@@ -948,7 +946,7 @@ Buffer Formatter::visit(AssignVarStatement& assignment)
   std::string ops;
   Expression* rhs = &assignment.expr;
   auto* binop = assignment.expr.as<Binop>();
-  if (binop && binop->left.is<Variable>() &&
+  if (binop && !is_comparison_op(binop->op) && binop->left.is<Variable>() &&
       *binop->left.as<Variable>() == *assignment.var()) {
     ops = opstr(*binop) + "=";
     rhs = &binop->right;
@@ -1173,53 +1171,6 @@ Buffer Formatter::visit(Probe& probe)
   return buffer;
 }
 
-Buffer Formatter::visit(SubprogArg& arg)
-{
-  return Buffer()
-      .text(arg.var->ident)
-      .text(" : ")
-      .append(format(arg.typeof,
-                     metadata,
-                     max_width - (arg.var->ident.size() + 3)));
-}
-
-Buffer Formatter::visit(Subprog& subprog)
-{
-  auto block_metadata = metadata.before(subprog.block->loc->current.begin);
-  auto return_buffer = format(subprog.return_type,
-                              metadata,
-                              max_width - (subprog.name.size() + 7));
-  auto args_buffer = format_list(
-      subprog.args, ", ", metadata, max_width - (subprog.name.size() + 5));
-  auto block_buffer = format(subprog.block, metadata, max_width - kIndentWidth);
-  Buffer decl;
-  if (args_buffer.lines() > 1 ||
-      (args_buffer.width() + return_buffer.width() + 12) > max_width) {
-    // Does not fit on a single line, use the multi-line format.
-    decl = Buffer()
-               .text("fn ")
-               .text(subprog.name)
-               .text("(")
-               .append(std::move(args_buffer), kIndentWidth)
-               .text(") : ")
-               .append(std::move(return_buffer));
-  } else {
-    // Fit the function declaration on a single line.
-    decl = Buffer()
-               .text("fn ")
-               .text(subprog.name)
-               .text("(")
-               .append(std::move(args_buffer))
-               .text(") : ")
-               .append(std::move(return_buffer));
-  }
-  return decl.metadata(block_metadata)
-      .line_break()
-      .text("{")
-      .append(std::move(block_buffer), kIndentWidth)
-      .text("}");
-}
-
 Buffer Formatter::visit(RootImport& imp)
 {
   return Buffer().text("import \"").text(imp.name).text("\";");
@@ -1304,9 +1255,6 @@ Buffer Formatter::visit(Program& program)
   }
   for (auto* map_decl : program.map_decls) {
     top_level.emplace(map_decl->loc->current, map_decl);
-  }
-  for (auto* function : program.functions) {
-    top_level.emplace(function->loc->current, function);
   }
   for (auto* probe : program.probes) {
     top_level.emplace(probe->loc->current, probe);

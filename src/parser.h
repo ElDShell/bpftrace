@@ -32,7 +32,6 @@ private:
   ast::StatementImport *parse_statement_import();
   ast::Macro *parse_macro();
   ast::Expression parse_macro_arg();
-  ast::Subprog *parse_subprog();
   ast::MapDeclStatement *parse_map_decl_stmt();
   ast::Config *parse_config();
   void skip_config_block(const std::string &err_msg);
@@ -120,6 +119,8 @@ private:
   static bool is_builtin(std::string_view name);
   bool can_start_expression() const;
   bool looks_like_c_definition() const;
+  size_t count_stars() const;
+  size_t block_comment_end_len() const;
 
   // Lexer helpers: scan (take pos, return new pos, no advance pos_)
   size_t scan_layout(size_t pos) const;
