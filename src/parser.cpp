@@ -1169,17 +1169,9 @@ Statement Parser::parse_while_or_unroll()
   // parse a full expression inside. This prevents the paren content from
   // being misinterpreted as a record (e.g. `while(x=1, y=2)` matching the
   // `ident=expr` record pattern).
-  // Without parens, parse as a unary expression so that the opening '{' of
-  // the block is not consumed as part of a binary expression.
-  Expression cond;
-  consume_layout();
-  if (peek() == '(') {
-    advance(); // consume '('
-    cond = parse_expression();
-    expect(')');
-  } else {
-    cond = parse_unary();
-  }
+  // Parse the full condition expression. The opening '{' marks the
+  // beginning of the loop block.
+  Expression cond = parse_condition();
   auto *block = parse_block(false);
   auto loc = make_loc(begin_line, begin_col, line_, col_);
 
@@ -1798,6 +1790,40 @@ Expression Parser::parse_expression()
   return parse_ternary();
 }
 
+Expression Parser::parse_condition()
+{
+  PARSE_TRACE("parse_condition");
+  consume_layout();
+  auto [begin_line, begin_col] = get_current_line_col();
+
+  Expression cond;
+
+  if (match("comptime")) {
+    auto expr = parse_expression();
+    auto loc = make_loc(begin_line, begin_col, line_, col_);
+    auto *ct = ctx_.make_node<Comptime>(loc, std::move(expr));
+    cond = Expression(ct);
+  } else {
+    cond = parse_expression();
+  }
+
+  Expression *condition_expr = &cond;
+
+  if (auto *comptime = cond.as<Comptime>()) {
+    condition_expr = &comptime->expr;
+  }
+
+  if (condition_expr->as<Record>() || condition_expr->as<Tuple>()) {
+    error("record and tuple expressions are not valid conditions",
+          begin_line,
+          begin_col,
+          line_,
+          col_);
+  }
+
+  return cond;
+}
+
 // Ternary: expr ? expr : expr  or  expr ? : expr
 Expression Parser::parse_ternary()
 {
@@ -2225,15 +2251,7 @@ Expression Parser::parse_primary()
     // being misinterpreted as a record.
     // Without parens, parse a full expression. The opening '{' marks
     // the beginning of the if block.
-    Expression cond;
-    consume_layout();
-    if (peek() == '(') {
-      advance(); // consume '('
-      cond = parse_expression();
-      expect(')');
-    } else {
-      cond = parse_expression();
-    }
+    Expression cond = parse_condition();
     auto *then_block = parse_block();
     auto sp = save_point();
     consume_layout();

@@ -97,6 +97,8 @@ and this project adheres to
   - [#5479](https://github.com/bpftrace/bpftrace/pull/5479)
 - Fix field access errors on struct pointers read from map values, tuples, etc.
   - [#5528](https://github.com/bpftrace/bpftrace/pull/5528)
+- Allow comparison and logical expressions as conditions in `if`, `while`, and `unroll` statements without requiring parentheses.
+  - [#5538](https://github.com/bpftrace/bpftrace/pull/5538)
 #### Security
 #### Docs
 #### Tools

@@ -213,6 +213,8 @@ $b = $a > 0 ? $a : -1;
 
 If/else statements are supported.
 
+Conditions can be expressions, including comparisons and logical operations. Parentheses around the condition are optional.
+
 ```
 if (condition) {
   ifblock
@@ -220,6 +222,14 @@ if (condition) {
   if2block
 } else {
   elseblock
+}
+
+if pid > 10000 {
+  printf("High PID: %d\n", pid);
+}
+
+if (pid > 10000 && comm == "bash") {
+  printf("Bash process with high PID\n");
 }
 ```
 
